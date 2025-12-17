@@ -1,0 +1,574 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>生存小精靈 - 巨無霸勝利版</title>
+    <style>
+        body {
+            background-color: #222;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            height: 100vh;
+            margin: 0;
+            overflow: hidden;
+            font-family: 'Arial', sans-serif;
+            color: white;
+        }
+
+        #game-container {
+            position: relative;
+            box-shadow: 0 0 50px rgba(0,0,0,0.8);
+        }
+
+        canvas {
+            background-color: #000;
+            border: 20px solid #b8860b;
+            border-image: linear-gradient(to bottom right, #fcf6ba, #bf953f, #b38728, #fbf5b7, #aa771c) 1;
+            box-shadow: inset 0 0 20px #000;
+            display: block;
+        }
+
+        #ui-layer {
+            position: absolute;
+            top: 20px;
+            left: 50%;
+            transform: translateX(-50%);
+            width: 80%;
+            pointer-events: none;
+            text-align: center;
+        }
+
+        .hp-label {
+            font-weight: bold;
+            text-shadow: 1px 1px 2px black;
+            margin-bottom: 5px;
+            display: inline-block;
+        }
+
+        #ball-counter {
+            margin-top: 5px;
+            font-size: 14px;
+            color: #dda0dd;
+            text-shadow: 1px 1px 1px black;
+        }
+
+        #hp-bar-bg {
+            width: 100%;
+            height: 20px;
+            background-color: #333;
+            border: 2px solid #fff;
+            border-radius: 10px;
+            overflow: hidden;
+            position: relative;
+        }
+
+        #hp-bar-fill {
+            width: 100%;
+            height: 100%;
+            background: linear-gradient(90deg, #ff3333, #cc0000);
+            transition: width 0.1s linear;
+        }
+
+        #game-over {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            background: rgba(0,0,0,0.85);
+            display: flex;
+            flex-direction: column;
+            justify-content: center;
+            align-items: center;
+            display: none;
+            z-index: 10;
+        }
+
+        #end-msg {
+            font-size: 48px;
+            margin-bottom: 10px;
+            text-transform: uppercase;
+            letter-spacing: 2px;
+        }
+        
+        /* --- 動畫特效 --- */
+        @keyframes popIn {
+            0% { transform: scale(0) rotate(-180deg); opacity: 0; }
+            60% { transform: scale(1.1) rotate(10deg); opacity: 1; }
+            100% { transform: scale(1) rotate(0deg); opacity: 1; }
+        }
+
+        @keyframes glowing {
+            0% { box-shadow: 0 0 20px gold; transform: scale(1); }
+            50% { box-shadow: 0 0 60px gold, 0 0 20px white; transform: scale(1.05); }
+            100% { box-shadow: 0 0 20px gold; transform: scale(1); }
+        }
+
+        #win-image {
+            /* 修改處：放大 1.5 倍 (250px * 1.5 = 375px) */
+            max-width: 375px;
+            max-height: 375px;
+            
+            margin: 20px auto;
+            border-radius: 15px;
+            border: 3px solid #bf953f;
+            display: none; 
+            object-fit: contain;
+            background: #000;
+        }
+
+        .win-animate {
+            animation: popIn 0.8s cubic-bezier(0.175, 0.885, 0.32, 1.275) forwards,
+                       glowing 2s infinite 0.8s;
+        }
+        /* ---------------- */
+
+        button {
+            padding: 10px 20px;
+            font-size: 20px;
+            cursor: pointer;
+            background: #bf953f;
+            border: none;
+            color: #000;
+            font-weight: bold;
+            margin-top: 20px;
+            border-radius: 5px;
+        }
+        
+        button:hover {
+            background: #fcf6ba;
+        }
+    </style>
+</head>
+<body>
+
+<div id="game-container">
+    <div id="ui-layer">
+        <span class="hp-label">HP</span>
+        <div id="hp-bar-bg">
+            <div id="hp-bar-fill"></div>
+        </div>
+        <div id="ball-counter">剩餘目標: <span id="balls-left">5</span></div>
+    </div>
+    <canvas id="gameCanvas" width="600" height="600"></canvas>
+    
+    <div id="game-over">
+        <h1 id="end-msg">GAME OVER</h1>
+        <img id="win-image" alt="Victory Prize">
+        <p>Score: <span id="final-score">0</span></p>
+        <button onclick="resetGame()">Again</button>
+    </div>
+</div>
+
+<script>
+    const canvas = document.getElementById('gameCanvas');
+    const ctx = canvas.getContext('2d');
+    const hpFill = document.getElementById('hp-bar-fill');
+    const gameOverScreen = document.getElementById('game-over');
+    const scoreEl = document.getElementById('final-score');
+    const endMsg = document.getElementById('end-msg');
+    const ballsLeftEl = document.getElementById('balls-left');
+    const winImageEl = document.getElementById('win-image');
+
+    // --- 圖片載入 ---
+    let customTargetImage = new Image();
+    let isTargetLoaded = false;
+    customTargetImage.onload = () => { isTargetLoaded = true; };
+    customTargetImage.onerror = () => { isTargetLoaded = false; };
+    customTargetImage.src = 'target.png'; 
+
+    let customWinImage = new Image();
+    let isWinLoaded = false;
+    customWinImage.onload = () => { isWinLoaded = true; };
+    customWinImage.onerror = () => { isWinLoaded = false; };
+    customWinImage.src = 'win.png'; 
+
+    // --- 音效系統 ---
+    const audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+    let audioStarted = false;
+    function ensureAudioStart() {
+        if (!audioStarted && audioCtx.state === 'suspended') {
+            audioCtx.resume();
+            audioStarted = true;
+        }
+    }
+    window.addEventListener('keydown', ensureAudioStart, { once: true });
+    window.addEventListener('click', ensureAudioStart, { once: true });
+
+    function playCollectSound() {
+        if (!audioCtx) return;
+        ensureAudioStart();
+        const oscillator = audioCtx.createOscillator();
+        const gainNode = audioCtx.createGain();
+        oscillator.type = 'sine';
+        oscillator.frequency.setValueAtTime(880, audioCtx.currentTime);
+        oscillator.frequency.exponentialRampToValueAtTime(1200, audioCtx.currentTime + 0.1);
+        gainNode.gain.setValueAtTime(0.3, audioCtx.currentTime);
+        gainNode.gain.exponentialRampToValueAtTime(0.01, audioCtx.currentTime + 0.3);
+        oscillator.connect(gainNode);
+        gainNode.connect(audioCtx.destination);
+        oscillator.start();
+        oscillator.stop(audioCtx.currentTime + 0.3);
+    }
+
+    function playDamageSound() {
+        if (!audioCtx) return;
+        ensureAudioStart();
+        const oscillator = audioCtx.createOscillator();
+        const gainNode = audioCtx.createGain();
+        oscillator.type = 'sawtooth';
+        oscillator.frequency.setValueAtTime(150, audioCtx.currentTime);
+        oscillator.frequency.exponentialRampToValueAtTime(50, audioCtx.currentTime + 0.2);
+        gainNode.gain.setValueAtTime(0.4, audioCtx.currentTime);
+        gainNode.gain.exponentialRampToValueAtTime(0.01, audioCtx.currentTime + 0.2);
+        oscillator.connect(gainNode);
+        gainNode.connect(audioCtx.destination);
+        oscillator.start();
+        oscillator.stop(audioCtx.currentTime + 0.2);
+    }
+
+    let gameRunning = true;
+    let score = 0;
+    let shakeDuration = 0;
+    const MAX_FOOD_SPEED = 2.5; 
+
+    const player = {
+        x: 300,
+        y: 300,
+        radius: 15,
+        speed: 5,
+        hp: 100,
+        maxHp: 100,
+        invulnerable: 0
+    };
+
+    const keys = {};
+    let enemies = []; 
+    let foods = [];   
+    let particles = [];
+
+    const foodEmojis = ['🍔', '🍩', '🍟', '🍕', '🍗', '🥤', '🌭', '🍦', '🥔'];
+
+    window.addEventListener('keydown', e => keys[e.key] = true);
+    window.addEventListener('keyup', e => keys[e.key] = false);
+
+    function resetGame() {
+        ensureAudioStart();
+        player.x = canvas.width / 2;
+        player.y = canvas.height / 2;
+        player.hp = 100;
+        player.invulnerable = 0;
+        score = 0;
+        enemies = [];
+        foods = [];
+        particles = [];
+        gameRunning = true;
+        
+        gameOverScreen.style.display = 'none';
+        
+        // 重置時移除動畫 class
+        winImageEl.classList.remove('win-animate');
+        winImageEl.style.display = 'none'; 
+        
+        endMsg.style.color = 'white'; 
+        endMsg.style.textShadow = "none";
+        
+        for(let i=0; i<5; i++) spawnEnemy();
+        for(let i=0; i<9; i++) spawnFood();
+        
+        updateUi();
+        requestAnimationFrame(gameLoop);
+    }
+
+    function spawnEnemy() {
+        const radius = 25;
+        let x, y;
+        do {
+            x = Math.random() * (canvas.width - radius * 2) + radius;
+            y = Math.random() * (canvas.height - radius * 2) + radius;
+        } while (Math.hypot(x - player.x, y - player.y) < 100);
+
+        enemies.push({
+            x: x,
+            y: y,
+            radius: radius
+        });
+    }
+
+    function spawnFood() {
+        const padding = 40;
+        foods.push({
+            x: Math.random() * (canvas.width - padding*2) + padding,
+            y: Math.random() * (canvas.height - padding*2) + padding,
+            vx: (Math.random() - 0.5) * 3, 
+            vy: (Math.random() - 0.5) * 3,
+            type: foodEmojis[Math.floor(Math.random() * foodEmojis.length)],
+            size: 30
+        });
+    }
+
+    function createBlood(x, y) {
+        for(let i=0; i<15; i++) {
+            particles.push({
+                x: x,
+                y: y,
+                vx: (Math.random() - 0.5) * 10,
+                vy: (Math.random() - 0.5) * 10,
+                life: 1.0, 
+                size: Math.random() * 5 + 2,
+                color: `rgb(${200 + Math.random()*55}, 0, 0)`
+            });
+        }
+    }
+
+    function createSparkles(x, y) {
+        for(let i=0; i<20; i++) {
+            particles.push({
+                x: x,
+                y: y,
+                vx: (Math.random() - 0.5) * 15,
+                vy: (Math.random() - 0.5) * 15,
+                life: 1.5,
+                size: Math.random() * 4 + 2,
+                color: `hsl(${40 + Math.random() * 20}, 100%, 60%)`
+            });
+        }
+    }
+
+    function update() {
+        if (!gameRunning) return;
+
+        // 玩家移動
+        if ((keys['ArrowUp'] || keys['w']) && player.y > player.radius) player.y -= player.speed;
+        if ((keys['ArrowDown'] || keys['s']) && player.y < canvas.height - player.radius) player.y += player.speed;
+        if ((keys['ArrowLeft'] || keys['a']) && player.x > player.radius) player.x -= player.speed;
+        if ((keys['ArrowRight'] || keys['d']) && player.x < canvas.width - player.radius) player.x += player.speed;
+
+        if (player.invulnerable > 0) player.invulnerable--;
+
+        // 目標檢測
+        for (let i = enemies.length - 1; i >= 0; i--) {
+            let enemy = enemies[i];
+            const dist = Math.hypot(player.x - enemy.x, player.y - enemy.y);
+            
+            if (dist < player.radius + enemy.radius) {
+                playCollectSound();
+                player.hp = Math.min(player.hp + 20, player.maxHp);
+                score += 100;
+                createSparkles(enemy.x, enemy.y);
+                enemies.splice(i, 1);
+                updateUi();
+
+                if (enemies.length === 0) {
+                    gameWin();
+                }
+            }
+        }
+
+        // 食物檢測
+        for (let i = foods.length - 1; i >= 0; i--) {
+            const f = foods[i];
+            
+            let currentSpeed = Math.hypot(f.vx, f.vy);
+            if (currentSpeed > MAX_FOOD_SPEED) {
+                let ratio = MAX_FOOD_SPEED / currentSpeed;
+                f.vx *= ratio;
+                f.vy *= ratio;
+            }
+            
+            f.x += f.vx;
+            f.y += f.vy;
+
+            if (f.x < 15 || f.x > canvas.width - 15) f.vx *= -1;
+            if (f.y < 15 || f.y > canvas.height - 15) f.vy *= -1;
+
+            const dist = Math.hypot(player.x - f.x, player.y - f.y);
+            
+            if (dist < player.radius + 20) {
+                if (player.invulnerable <= 0) {
+                    takeDamage();
+                }
+                foods.splice(i, 1);
+                spawnFood();
+            }
+        }
+
+        // 粒子更新
+        for (let i = particles.length - 1; i >= 0; i--) {
+            let p = particles[i];
+            p.x += p.vx;
+            p.y += p.vy;
+            p.life -= 0.03;
+            if (p.life <= 0) particles.splice(i, 1);
+        }
+        
+        if (shakeDuration > 0) shakeDuration--;
+    }
+
+    function takeDamage() {
+        playDamageSound();
+        player.hp -= 20;
+        player.invulnerable = 30;
+        createBlood(player.x, player.y);
+        shakeDuration = 10;
+        updateUi();
+
+        if (player.hp <= 0) {
+            gameRunning = false;
+            endMsg.innerText = "GAME OVER";
+            endMsg.style.color = "#ff3333";
+            winImageEl.style.display = 'none';
+            scoreEl.innerText = score;
+            gameOverScreen.style.display = 'flex';
+        }
+    }
+
+    function gameWin() {
+        if(audioCtx) {
+             playCollectSound();
+             setTimeout(() => playCollectSound(), 200);
+             setTimeout(() => playCollectSound(), 400);
+        }
+        gameRunning = false;
+        endMsg.innerText = "YOU WIN!";
+        endMsg.style.color = "#FFD700";
+        endMsg.style.textShadow = "0 0 20px gold";
+        scoreEl.innerText = score;
+
+        // 顯示勝利圖片並加上動畫 class
+        if (isWinLoaded) {
+            winImageEl.src = customWinImage.src;
+            winImageEl.style.display = 'block';
+            
+            void winImageEl.offsetWidth; 
+            winImageEl.classList.add('win-animate');
+        } else {
+            winImageEl.style.display = 'none';
+        }
+
+        gameOverScreen.style.display = 'flex';
+        
+        for(let i=0; i<10; i++) {
+            setTimeout(() => {
+                createSparkles(
+                    Math.random() * canvas.width, 
+                    Math.random() * canvas.height
+                );
+            }, i * 300);
+        }
+    }
+
+    function updateUi() {
+        hpFill.style.width = Math.max(0, (player.hp / player.maxHp) * 100) + '%';
+        ballsLeftEl.innerText = enemies.length;
+    }
+
+    function draw() {
+        ctx.fillStyle = 'black';
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+        ctx.save();
+        if (shakeDuration > 0) {
+            const dx = (Math.random() - 0.5) * 10;
+            const dy = (Math.random() - 0.5) * 10;
+            ctx.translate(dx, dy);
+        }
+
+        // 畫食物
+        ctx.font = "30px Arial";
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        foods.forEach(f => {
+            ctx.fillText(f.type, f.x, f.y);
+        });
+
+        // 畫目標
+        enemies.forEach(e => {
+            if (isTargetLoaded) { 
+                ctx.save();
+                ctx.beginPath();
+                ctx.arc(e.x, e.y, e.radius, 0, Math.PI * 2);
+                ctx.closePath();
+                ctx.clip(); 
+                ctx.drawImage(customTargetImage, e.x - e.radius, e.y - e.radius, e.radius * 2, e.radius * 2);
+                ctx.restore();
+            } else {
+                const grad = ctx.createRadialGradient(e.x - 5, e.y - 5, 2, e.x, e.y, e.radius);
+                grad.addColorStop(0, '#6a5acd');
+                grad.addColorStop(1, '#2e1a47');
+                ctx.fillStyle = grad;
+                ctx.beginPath();
+                ctx.arc(e.x, e.y, e.radius, 0, Math.PI * 2);
+                ctx.fill();
+                
+                ctx.globalAlpha = 0.5 + Math.sin(Date.now() / 200) * 0.2;
+                ctx.fillStyle = 'rgba(255,255,255,0.5)';
+                ctx.beginPath();
+                ctx.arc(e.x - 8, e.y - 8, 6, 0, Math.PI * 2);
+                ctx.fill();
+                ctx.globalAlpha = 1.0;
+            }
+        });
+
+        // 畫玩家
+        if (player.invulnerable % 4 < 2) {
+            drawStickman(player.x, player.y);
+        }
+
+        // 畫粒子
+        particles.forEach(p => {
+            ctx.globalAlpha = p.life;
+            ctx.fillStyle = p.color;
+            ctx.beginPath();
+            ctx.arc(p.x, p.y, p.size, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.globalAlpha = 1.0;
+        });
+
+        ctx.restore();
+    }
+
+    function drawStickman(x, y) {
+        ctx.strokeStyle = 'white';
+        ctx.fillStyle = 'white';
+        ctx.lineWidth = 3;
+
+        ctx.beginPath();
+        ctx.arc(x, y - 10, 8, 0, Math.PI * 2);
+        ctx.fill();
+
+        ctx.beginPath();
+        ctx.moveTo(x, y - 2);
+        ctx.lineTo(x, y + 15);
+        ctx.stroke();
+
+        const swing = Math.sin(Date.now() / 100) * 5;
+        ctx.beginPath();
+        ctx.moveTo(x, y + 2);
+        ctx.lineTo(x - 10 + swing, y + 8);
+        ctx.moveTo(x, y + 2);
+        ctx.lineTo(x + 10 - swing, y + 8);
+        ctx.stroke();
+
+        const run = Math.cos(Date.now() / 100) * 8;
+        ctx.beginPath();
+        ctx.moveTo(x, y + 15);
+        ctx.lineTo(x - 5 + run, y + 25);
+        ctx.moveTo(x, y + 15);
+        ctx.lineTo(x + 5 - run, y + 25);
+        ctx.stroke();
+    }
+
+    function gameLoop() {
+        update();
+        draw();
+        requestAnimationFrame(gameLoop);
+    }
+
+    resetGame();
+</script>
+
+</body>
+</html>
